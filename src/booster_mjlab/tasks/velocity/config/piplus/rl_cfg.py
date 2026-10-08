@@ -15,9 +15,9 @@ from booster_mjlab.tasks.velocity.config.k1.rl_cfg import (
 
 # Local .pkl motion directory: the two LAFAN1 source recordings Booster uses for the
 # K1 (run2_subject1, walk3_subject2; same 7 segments), retargeted to the Pi Plus
-# with the GMR pipeline. See data/motions/README.md.
+# with the GMR pipeline (ankle-roll-tracking IK config, bvh_to_pi_football_roll.json). See data/motions/README.md.
 PIPLUS_MOTION_DIR = str(
-    Path(BOOSTER_MJLAB_SRC_PATH).parent.parent / "data" / "motions" / "lafan_walk_run"
+    Path(BOOSTER_MJLAB_SRC_PATH).parent.parent / "data" / "motions" / "lafan_walk_run_v2"
 )
 
 

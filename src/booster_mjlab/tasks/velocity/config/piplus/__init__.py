@@ -7,12 +7,19 @@ from booster_mjlab.tasks.velocity.rl.runner import VelocityAmpOnPolicyRunner
 from .env_cfgs import piplus_flat_env_cfg, piplus_rough_env_cfg
 from .rl_cfg import piplus_amp_ppo_runner_cfg
 
-# Pi Plus leg joints for the discriminator features (no arms).
+# Discriminator joint features: all leg joints (incl. ankle roll) and the arms.
+# The v2 reference is retargeted with the ankle-roll link as the foot IK target
+# (bvh_to_pi_football_roll.json), so ankle roll now moves (std 0.19-0.26 rad). With
+# the old retarget it was exactly 0 and had to be excluded: a zero-variance feature
+# makes the normalizer divide by ~0.01 and lets the discriminator win trivially.
 AMP_JOINT_NAMES = (
     r".*_hip_.*",
     r".*_thigh_.*",
     r".*_calf_.*",
     r".*_ankle_.*",
+    r".*_shoulder_.*",
+    r".*_upper_arm_.*",
+    r".*_elbow_.*",
 )
 AMP_FOOT_SITES = ("l_foot", "r_foot")
 
