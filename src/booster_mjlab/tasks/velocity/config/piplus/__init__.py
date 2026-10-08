@@ -34,6 +34,7 @@ def _with_amp_reset_cfg(env_cfg, runner_cfg):
         include_base_lin_vel=True,
         amp_joint_names=AMP_JOINT_NAMES,
         foot_sites=AMP_FOOT_SITES,
+        style_weight=runner_cfg.style_reward_weight,
     )
 
 

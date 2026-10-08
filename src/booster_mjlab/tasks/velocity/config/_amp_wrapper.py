@@ -27,6 +27,7 @@ def with_amp_obs_group(
         r".*_Ankle_.*",
     ),
     foot_sites: tuple[str, ...] = ("left_foot", "right_foot"),
+    style_weight: float = 0.3,
 ):
     """Wraps the environment configuration for AMP tasks."""
     if cfg.curriculum is None:
@@ -34,8 +35,8 @@ def with_amp_obs_group(
     cfg.curriculum["amp_style_weight"] = CurriculumTermCfg(
         func=anneal_style_reward,
         params={
-            "start_weight": 0.3,
-            "end_weight": 0.3,
+            "start_weight": style_weight,
+            "end_weight": style_weight,
             "start_step": 0,
             "end_step": 3000 * 24 if not fast_sac else 10000,
         },

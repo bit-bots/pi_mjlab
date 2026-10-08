@@ -51,26 +51,22 @@ _UPPER_BODY_JOINTS = (
 # penalty. Booster's K1 values (standing 0.05, walking 0.15, running 0.5/0.2/0.35)
 # pinned the arms to the default pose. The arms are now also in the AMP
 # discriminator features, and the reference arms move with a standard deviation of
-# 0.17-0.61 rad, so the walking/running tolerances are set to that scale and the
-# standing tolerance is doubled.
+# 0.17-0.61 rad. Standing tolerance is doubled; walking/running are off (below).
 _STD_STANDING = {
     r".*_shoulder_pitch_joint": 0.1,
     r".*_shoulder_roll_joint": 0.1,
     r".*_upper_arm_joint": 0.1,
     r".*_elbow_joint": 0.1,
 }
+# Walking and running: the arm penalty is switched off (std 100 rad makes
+# (error / std)^2 ~ 0), so the arms are only shaped by the AMP discriminator then.
 _STD_WALKING = {
-    r".*_shoulder_pitch_joint": 0.5,
-    r".*_shoulder_roll_joint": 0.3,
-    r".*_upper_arm_joint": 0.5,
-    r".*_elbow_joint": 0.6,
+    r".*_shoulder_pitch_joint": 100.0,
+    r".*_shoulder_roll_joint": 100.0,
+    r".*_upper_arm_joint": 100.0,
+    r".*_elbow_joint": 100.0,
 }
-_STD_RUNNING = {
-    r".*_shoulder_pitch_joint": 0.8,
-    r".*_shoulder_roll_joint": 0.4,
-    r".*_upper_arm_joint": 0.7,
-    r".*_elbow_joint": 0.8,
-}
+_STD_RUNNING = dict(_STD_WALKING)
 
 
 def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
