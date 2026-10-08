@@ -1,0 +1,228 @@
+"""HighTorque Pi Plus velocity tracking environment configurations.
+
+Everything not listed here (rewards, curricula, domain randomization, terrain,
+terminations, commands) comes unchanged from the Booster velocity task in
+``booster_mjlab.tasks.velocity.velocity_env_cfg``. This file only maps the
+robot-specific names (bodies, joints, sensors, sites) and rescales a few
+length-dependent numbers to the smaller Pi Plus; see the comments.
+"""
+
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef
+from mjlab.tasks.velocity import mdp
+
+from booster_mjlab.robots.booster_k1.sensors import (
+    FootClearanceSensorCfg,
+    FootSoleGridPatternCfg,
+)
+from booster_mjlab.robots.piplus.piplus_constants import (
+    FOOT_BODIES,
+    FOOT_GEOMS,
+    PIPLUS_ACTION_SCALE,
+    ROOT_BODY,
+    SITE_NAMES,
+    SOLE_SITE_NAMES,
+    TORSO_BODY,
+    get_piplus_robot_cfg,
+)
+from booster_mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
+
+# Booster's foot-clearance target is 0.06 m for the K1 (base height 0.51 m).
+# Pi Plus stands at 0.358 m, so scale by the height ratio (0.7).
+FOOT_TARGET_HEIGHT = 0.04
+
+# Sensor names of the Pi Plus XML (the K1 XML calls them imu_lin_vel/imu_ang_vel).
+_SENSOR_REMAP = {
+    "robot/imu_ang_vel": "robot/gyro",
+    "robot/imu_lin_vel": "robot/local_linvel",
+}
+
+# Joint-name regexes for the upper-body posture reward (the Pi Plus has no head
+# joints). Booster's K1 groups: head, shoulder (pitch/roll), elbow (pitch/yaw).
+# Pi Plus: shoulder_pitch/roll, upper_arm (yaw-like), elbow (pitch).
+_UPPER_BODY_JOINTS = (
+    r".*_shoulder_pitch_joint",
+    r".*_shoulder_roll_joint",
+    r".*_upper_arm_joint",
+    r".*_elbow_joint",
+)
+_STD_STANDING = {
+    r".*_shoulder_pitch_joint": 0.05,
+    r".*_shoulder_roll_joint": 0.05,
+    r".*_upper_arm_joint": 0.05,
+    r".*_elbow_joint": 0.05,
+}
+_STD_WALKING = {
+    r".*_shoulder_pitch_joint": 0.15,
+    r".*_shoulder_roll_joint": 0.15,
+    r".*_upper_arm_joint": 0.15,
+    r".*_elbow_joint": 0.15,
+}
+_STD_RUNNING = {
+    r".*_shoulder_pitch_joint": 0.5,
+    r".*_shoulder_roll_joint": 0.2,
+    r".*_upper_arm_joint": 0.35,
+    r".*_elbow_joint": 0.35,
+}
+
+
+def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    """Pi Plus rough terrain velocity tracking configuration."""
+    cfg = make_velocity_env_cfg()
+
+    cfg.scene.entities = {"robot": get_piplus_robot_cfg()}
+
+    feet_ground_cfg = ContactSensorCfg(
+        name="feet_ground_contact",
+        primary=ContactMatch(
+            mode="subtree",
+            pattern=r"^(" + "|".join(FOOT_BODIES) + r")$",
+            entity="robot",
+        ),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found", "force"),
+        reduce="netforce",
+        num_slots=1,
+        track_air_time=True,
+    )
+    nonfoot_ground_cfg = ContactSensorCfg(
+        name="non_foot_ground_contact",
+        primary=ContactMatch(
+            mode="body",
+            entity="robot",
+            pattern=r".*",
+            exclude=FOOT_BODIES,
+        ),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found", "force"),
+        reduce="netforce",
+        num_slots=1,
+    )
+    self_collision_cfg = ContactSensorCfg(
+        name="self_collision",
+        primary=ContactMatch(mode="subtree", pattern=ROOT_BODY, entity="robot"),
+        secondary=ContactMatch(mode="subtree", pattern=ROOT_BODY, entity="robot"),
+        fields=("found",),
+        reduce="none",
+        num_slots=1,
+    )
+    foot_height_scan = FootClearanceSensorCfg(
+        name="foot_height_scan",
+        frame=tuple(
+            ObjRef(type="site", name=s, entity="robot") for s in SOLE_SITE_NAMES
+        ),
+        # Sole grid over the Pi Plus foot footprint (x -0.11..0.055, y +-0.035).
+        pattern=FootSoleGridPatternCfg(size=(0.15, 0.06), num_samples=(5, 3)),
+        ray_alignment="yaw",
+        max_distance=1.0,
+        exclude_parent_body=True,
+        include_geom_groups=(0,),
+        debug_vis=True,
+        viz=FootClearanceSensorCfg.VizCfg(
+            show_rays=True,
+            hit_color=(1.0, 0.0, 1.0, 0.8),
+            hit_sphere_color=(1.0, 0.0, 1.0, 1.0),
+        ),
+    )
+    cfg.scene.sensors = (
+        feet_ground_cfg,
+        nonfoot_ground_cfg,
+        self_collision_cfg,
+        foot_height_scan,
+    )
+
+    if (
+        cfg.scene.terrain is not None
+        and cfg.scene.terrain.terrain_generator is not None
+    ):
+        cfg.scene.terrain.terrain_generator.curriculum = True
+
+    joint_pos_action = cfg.actions["joint_pos"]
+    assert isinstance(joint_pos_action, JointPositionActionCfg)
+    joint_pos_action.scale = PIPLUS_ACTION_SCALE
+
+    cfg.viewer.body_name = ROOT_BODY
+
+    # Observation sensors: map the K1 sensor names onto the Pi Plus XML's sensors.
+    for group in cfg.observations.values():
+        for term in group.terms.values():
+            params = getattr(term, "params", None)
+            if params and params.get("sensor_name") in _SENSOR_REMAP:
+                params["sensor_name"] = _SENSOR_REMAP[params["sensor_name"]]
+
+    assert cfg.commands is not None
+    twist_cmd = cfg.commands["twist"]
+    assert isinstance(twist_cmd, mdp.UniformVelocityCommandCfg)
+    twist_cmd.rel_standing_envs = 0.2
+    twist_cmd.viz.z_offset = 0.8
+
+    cfg.events["foot_friction"].params["asset_cfg"].geom_names = FOOT_GEOMS
+    # Trunk = pelvis (base_link) + torso; everything else is a limb.
+    cfg.events["trunk_inertia"].params["asset_cfg"].body_names = (ROOT_BODY, TORSO_BODY)
+    cfg.events["limb_inertia"].params["asset_cfg"].body_names = (
+        rf"(?!({ROOT_BODY}|{TORSO_BODY})$).*",
+    )
+
+    cfg.rewards["upright"].params["asset_cfg"].body_names = (ROOT_BODY,)
+    cfg.rewards["body_ang_vel"].params["asset_cfg"].body_names = (ROOT_BODY,)
+
+    for reward_name in ("foot_clearance", "foot_slip"):
+        cfg.rewards[reward_name].params["asset_cfg"].site_names = SITE_NAMES
+    cfg.rewards["foot_clearance"].params["target_height"] = FOOT_TARGET_HEIGHT
+    cfg.rewards["foot_swing_height"].params["target_height"] = FOOT_TARGET_HEIGHT
+
+    posture = cfg.rewards["upper_body_posture"].params
+    posture["asset_cfg"].joint_names = _UPPER_BODY_JOINTS
+    posture["std_standing"] = dict(_STD_STANDING)
+    posture["std_walking"] = dict(_STD_WALKING)
+    posture["std_running"] = dict(_STD_RUNNING)
+
+    for metric_cfg in cfg.metrics.values():
+        if "asset_cfg" in metric_cfg.params:
+            metric_cfg.params["asset_cfg"].site_names = SITE_NAMES
+
+    assert cfg.curriculum is not None
+    assert "command_vel" in cfg.curriculum
+
+    if play:
+        cfg.episode_length_s = int(1e9)
+        cfg.observations["actor"].enable_corruption = False
+        cfg.terminations.pop("illegal_contact", None)
+
+        if cfg.scene.terrain is not None:
+            if cfg.scene.terrain.terrain_generator is not None:
+                cfg.scene.terrain.terrain_generator.curriculum = False
+                cfg.scene.terrain.terrain_generator.num_cols = 5
+                cfg.scene.terrain.terrain_generator.num_rows = 5
+                cfg.scene.terrain.terrain_generator.border_width = 10.0
+
+    return cfg
+
+
+def piplus_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    """Pi Plus flat terrain velocity tracking configuration."""
+    cfg = piplus_rough_env_cfg(play=play)
+
+    cfg.sim.njmax = 300
+    cfg.sim.mujoco.ccd_iterations = 60
+    cfg.sim.contact_sensor_maxmatch = 64
+    cfg.sim.nconmax = 50
+
+    assert cfg.scene.terrain is not None
+    cfg.scene.terrain.terrain_type = "plane"
+    cfg.scene.terrain.terrain_generator = None
+
+    assert cfg.curriculum is not None
+    cfg.curriculum.pop("terrain_levels", None)
+
+    if play:
+        commands = cfg.commands
+        assert commands is not None
+        twist_cmd = commands["twist"]
+        assert isinstance(twist_cmd, mdp.UniformVelocityCommandCfg)
+        twist_cmd.ranges.lin_vel_x = (-2.5, 2.5)
+        twist_cmd.ranges.lin_vel_y = (-2.0, 2.0)
+        twist_cmd.ranges.ang_vel_z = (-3.7, 3.7)
+
+    return cfg

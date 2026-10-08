@@ -73,6 +73,34 @@ def _k1_mirror_mapping() -> tuple[np.ndarray, np.ndarray]:
 
 
 _K1_INDEX_MAP, _K1_SIGN_MAP = _k1_mirror_mapping()
+
+# Pi Plus joint order (20 DOF, MuJoCo qpos order after the floating base).
+_PIPLUS_JOINT_NAMES = [
+    "r_shoulder_pitch_joint", "r_shoulder_roll_joint", "r_upper_arm_joint", "r_elbow_joint",
+    "l_shoulder_pitch_joint", "l_shoulder_roll_joint", "l_upper_arm_joint", "l_elbow_joint",
+    "r_hip_pitch_joint", "r_hip_roll_joint", "r_thigh_joint", "r_calf_joint",
+    "r_ankle_pitch_joint", "r_ankle_roll_joint",
+    "l_hip_pitch_joint", "l_hip_roll_joint", "l_thigh_joint", "l_calf_joint",
+    "l_ankle_pitch_joint", "l_ankle_roll_joint",
+]
+
+
+def _piplus_mirror_mapping() -> tuple[np.ndarray, np.ndarray]:
+    """Left/right mirror for Pi Plus.
+
+    Rule (from piplus.xml's mirrored per-joint axes, verified by forward kinematics
+    in AMP_mjlab/scripts/mirror_amp_motion.py): swap each r_X <-> l_X joint and
+    negate EVERY joint value (unlike the K1, whose pitch joints keep their sign).
+    """
+    names = _PIPLUS_JOINT_NAMES
+    index_map = np.arange(len(names))
+    for i, n in enumerate(names):
+        other = ("l_" + n[2:]) if n.startswith("r_") else ("r_" + n[2:])
+        index_map[i] = names.index(other)
+    return index_map, -np.ones(len(names))
+
+
+_PIPLUS_INDEX_MAP, _PIPLUS_SIGN_MAP = _piplus_mirror_mapping()
 _MIRROR_MATRIX = np.diag([1.0, -1.0, 1.0])
 
 
@@ -115,13 +143,17 @@ class MirrorAugmentation:
 
     def apply(self, motion_file: MotionFile) -> MotionFile:
         num_dof = motion_file.dof_pos.shape[1]
-        if num_dof != len(_K1_INDEX_MAP):
+        if num_dof == len(_PIPLUS_INDEX_MAP):
+            index_map, sign_map = _PIPLUS_INDEX_MAP, _PIPLUS_SIGN_MAP
+        elif num_dof == len(_K1_INDEX_MAP):
+            index_map, sign_map = _K1_INDEX_MAP, _K1_SIGN_MAP
+        else:
             raise ValueError(
-                "Mirror augmentation currently expects K1 DOF ordering with "
-                f"{len(_K1_INDEX_MAP)} joints, but got {num_dof} joints."
+                "Mirror augmentation expects Pi Plus (20 joints) or K1 (22 joints) "
+                f"DOF ordering, but got {num_dof} joints."
             )
 
-        flipped_dof_pos = motion_file.dof_pos[:, _K1_INDEX_MAP] * _K1_SIGN_MAP
+        flipped_dof_pos = motion_file.dof_pos[:, index_map] * sign_map
 
         flipped_root_pos = motion_file.root_pos.copy()
         flipped_root_pos[:, 1] = -flipped_root_pos[:, 1]

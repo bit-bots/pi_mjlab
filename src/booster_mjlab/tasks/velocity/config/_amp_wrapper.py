@@ -21,6 +21,12 @@ def with_amp_obs_group(
     augmentations: list[dict[str, object]] | None = None,
     dataset_transform: str | None = None,
     include_base_lin_vel: bool = False,
+    amp_joint_names: tuple[str, ...] = (
+        r".*_Hip_.*",
+        r".*_Knee_.*",
+        r".*_Ankle_.*",
+    ),
+    foot_sites: tuple[str, ...] = ("left_foot", "right_foot"),
 ):
     """Wraps the environment configuration for AMP tasks."""
     if cfg.curriculum is None:
@@ -37,12 +43,6 @@ def with_amp_obs_group(
 
     # Discriminator features cover the legs only; the arms and head are excluded
     # so their style from the dataset does not drive the style reward.
-    amp_joint_names = (
-        r".*_Hip_.*",
-        r".*_Knee_.*",
-        r".*_Ankle_.*",
-    )
-
     # Term order must match the expert layout in the motion loader:
     # [joint_pos, joint_vel, (base_lin_vel), (base_ang_vel), (projected_gravity)]. The loader selects each optional
     # block by term name, so renaming a term here silently drops it from the expert side.
@@ -88,7 +88,7 @@ def with_amp_obs_group(
                 "z": (0.0, 0.05),
                 "yaw": (-3.14, 3.14),
             },
-            "foot_sites": ("left_foot", "right_foot"),
+            "foot_sites": tuple(foot_sites),
             "min_foot_height": 0.0,
             "z_lift_factor": 0.08,
         },
