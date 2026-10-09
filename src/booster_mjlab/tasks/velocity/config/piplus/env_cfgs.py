@@ -7,6 +7,8 @@ robot-specific names (bodies, joints, sensors, sites) and rescales a few
 length-dependent numbers to the smaller Pi Plus; see the comments.
 """
 
+import math
+
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef
@@ -168,6 +170,19 @@ def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
     cfg.rewards["upright"].params["asset_cfg"].body_names = (ROOT_BODY,)
     cfg.rewards["body_ang_vel"].params["asset_cfg"].body_names = (ROOT_BODY,)
+
+    # Looser torso rules (the gait looked stiff): wider upright tolerance and half
+    # the weight (std^2 standing/walking/running: 0.2/0.25/0.35 -> 0.28/0.35/0.5, so
+    # the reference's 7-20 degree lean costs less), and much weaker penalties on the
+    # base roll/pitch rate (-0.01 -> -0.003) and whole-body angular momentum
+    # (-0.005 -> -0.002).
+    upright = cfg.rewards["upright"]
+    upright.weight = 0.5
+    upright.params["std_standing"] = math.sqrt(0.28)
+    upright.params["std_walking"] = math.sqrt(0.35)
+    upright.params["std_running"] = math.sqrt(0.5)
+    cfg.rewards["body_ang_vel"].weight = -0.003
+    cfg.rewards["angular_momentum"].weight = -0.002
 
     for reward_name in ("foot_clearance", "foot_slip"):
         cfg.rewards[reward_name].params["asset_cfg"].site_names = SITE_NAMES

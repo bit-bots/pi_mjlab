@@ -21,6 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import mujoco
+import numpy as np
 from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.entity import EntityCfg
 from mjlab.entity.entity import EntityArticulationInfoCfg
@@ -50,8 +51,18 @@ ROOT_BODY = "base_link"
 TORSO_BODY = "torso_link"
 
 
+# TEMPORARY experiment: remove the MJCF's passive joint damping (0.25 arms / 0.75
+# legs Nm*s/rad, on top of the actuator kd). Booster's K1 has none. Set to False to
+# get the real robot's model back.
+REMOVE_PASSIVE_DAMPING = True
+
+
 def get_spec() -> mujoco.MjSpec:
     spec = mujoco.MjSpec.from_file(str(PIPLUS_XML))
+    if REMOVE_PASSIVE_DAMPING:
+        for joint in spec.joints:
+            if joint.type != mujoco.mjtJoint.mjJNT_FREE:
+                joint.damping = np.zeros(3)
     # Drop the XML's built-in <position> actuators: mjlab re-adds them from the
     # actuator configs below, so keeping them would double the actuation.
     for act in list(spec.actuators):
@@ -175,12 +186,34 @@ def _build_action_scale(
     return out
 
 
-# Booster's rule (0.25 * effort / kp per joint group): legs 0.1, arms 0.417. This
-# is the action scale of the Pi Plus tasks. NOTE: the deployed controller must use
-# the same per-joint scale (AMP_mjlab and the older deployment used a flat 0.1).
-PIPLUS_ACTION_SCALE: float | dict[str, float] = _build_action_scale(
+# Action scale per joint (rad per unit action).
+#
+# PIPLUS_ACTION_SCALE_RECOMPUTED applies Booster's rule 0.25 * effort / kp to the
+# Pi Plus actuators: legs and hip roll 0.1, arms 0.417. Its legs move only 0.1 rad
+# per unit, so the action-rate penalty (-0.1, tuned for the K1) was ~6x stricter per
+# rad^2 than on the K1, and the policy's gait stayed slow (speed capped at ~1 m/s).
+PIPLUS_ACTION_SCALE_RECOMPUTED: dict[str, float] = _build_action_scale(
     PIPLUS_ARTICULATION, 0.25
 )
+
+# PIPLUS_ACTION_SCALE is Booster's ORIGINAL K1 scale, copied by joint type:
+#   hip pitch 0.2125, hip roll 0.2375, hip yaw (thigh) 0.1197, knee (calf) 0.35,
+#   ankle pitch/roll 0.1915, arms (shoulder/elbow) 0.35.
+# The deployed controller must use the same per-joint scale. Note: with the Pi Plus
+# effort limit 20 Nm and kp 50, the torque saturates at 0.4 rad of position error,
+# i.e. at an action of ~1.1 for the knee/arms.
+PIPLUS_ACTION_SCALE: float | dict[str, float] = {
+    r".*_hip_pitch_joint": 0.2125,
+    r".*_hip_roll_joint": 0.2375,
+    r".*_thigh_joint": 0.1197,
+    r".*_calf_joint": 0.35,
+    r".*_ankle_pitch_joint": 0.1915,
+    r".*_ankle_roll_joint": 0.1915,
+    r".*_shoulder_pitch_joint": 0.35,
+    r".*_shoulder_roll_joint": 0.35,
+    r".*_upper_arm_joint": 0.35,
+    r".*_elbow_joint": 0.35,
+}
 # Flat scale of the older AMP_mjlab setup, for reference.
 PIPLUS_ACTION_SCALE_FLAT: float = 0.1
 
