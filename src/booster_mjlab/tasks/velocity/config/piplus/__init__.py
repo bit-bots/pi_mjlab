@@ -4,7 +4,7 @@ from booster_mjlab.amp.config import DEFAULT_AMP_DATASET  # noqa: F401
 from booster_mjlab.tasks.velocity.config._amp_wrapper import with_amp_obs_group
 from booster_mjlab.tasks.velocity.rl.runner import VelocityAmpOnPolicyRunner
 
-from .env_cfgs import piplus_flat_env_cfg, piplus_rough_env_cfg
+from .env_cfgs import piplus_flat_env_cfg
 from .rl_cfg import piplus_amp_ppo_runner_cfg
 
 # Discriminator joint features: all leg joints (incl. ankle roll) and the arms.
@@ -39,7 +39,7 @@ def _with_amp_reset_cfg(env_cfg, runner_cfg):
 
 
 _AMP_TASKS = {
-    "Rough-Amp": piplus_rough_env_cfg,
+    # TODO: "Rough-Amp" needs piplus_rough_env_cfg (raises NotImplementedError).
     "Flat-Amp": piplus_flat_env_cfg,
 }
 

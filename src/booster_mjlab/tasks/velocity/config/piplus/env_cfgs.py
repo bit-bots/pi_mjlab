@@ -7,11 +7,15 @@ robot-specific names (bodies, joints, sensors, sites) and rescales a few
 length-dependent numbers to the smaller Pi Plus; see the comments.
 """
 
+import dataclasses
 import math
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef
+from mjlab.utils.spec_config import CollisionCfg
 from mjlab.tasks.velocity import mdp
 
 from booster_mjlab.robots.booster_k1.sensors import (
@@ -72,7 +76,19 @@ _STD_RUNNING = dict(_STD_WALKING)
 
 
 def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-    """Pi Plus rough terrain velocity tracking configuration."""
+    """Pi Plus rough terrain velocity tracking configuration (not supported)."""
+    raise NotImplementedError(
+        "TODO: Pi Plus rough terrain is not ported. The flat task draws the "
+        "floor friction on the plane geom and gives the floor priority 1 over "
+        "the robot (priority 0) so that the floor friction and turf compliance "
+        "decide the robot-floor contact (see piplus_flat_env_cfg). The rough "
+        "generator terrain needs the same treatment for its heightfield geoms "
+        "(geom names, friction event, contact budgets) before it can be used."
+    )
+
+
+def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    """Pi Plus velocity tracking configuration (terrain set by the caller)."""
     cfg = make_velocity_env_cfg()
 
     cfg.scene.entities = {"robot": get_piplus_robot_cfg()}
@@ -219,7 +235,7 @@ def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
 def piplus_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     """Pi Plus flat terrain velocity tracking configuration."""
-    cfg = piplus_rough_env_cfg(play=play)
+    cfg = _piplus_base_env_cfg(play=play)
 
     cfg.sim.njmax = 300
     cfg.sim.mujoco.ccd_iterations = 60
@@ -229,6 +245,39 @@ def piplus_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     assert cfg.scene.terrain is not None
     cfg.scene.terrain.terrain_type = "plane"
     cfg.scene.terrain.terrain_generator = None
+
+    # Contact priorities: robot 0 < floor 1. MuJoCo uses the friction, condim
+    # and solver parameters of the geom with the higher priority alone, so the
+    # randomized floor friction and the turf compliance ("terrain_contact")
+    # decide every robot-floor contact. With the robot at priority 1 and the
+    # floor at 0, the robot's own values won and the turf draw had no effect.
+    cfg.scene.terrain.collisions = (
+        CollisionCfg(
+            geom_names_expr=(".*",),
+            contype=1,
+            conaffinity=1,
+            condim=3,
+            priority=1,
+            friction=(1.0,),
+        ),
+    )
+    robot = cfg.scene.entities["robot"]
+    robot.collisions = tuple(
+        dataclasses.replace(c, priority=0) for c in robot.collisions
+    )
+    # The foot friction draw (0.75 to 1.25, shared by both feet) moves to the
+    # floor geom, because the floor decides the robot-floor friction.
+    del cfg.events["foot_friction"]
+    cfg.events["floor_friction"] = EventTermCfg(
+        mode="startup",
+        func=mdp.dr.geom_friction,
+        params={
+            "asset_cfg": SceneEntityCfg("terrain", geom_names=("terrain",)),
+            "operation": "abs",
+            "ranges": (0.75, 1.25),
+            "shared_random": True,
+        },
+    )
 
     assert cfg.curriculum is not None
     cfg.curriculum.pop("terrain_levels", None)
