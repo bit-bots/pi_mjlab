@@ -13,6 +13,8 @@ import math
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.observation_manager import ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef
 from mjlab.utils.spec_config import CollisionCfg
@@ -32,11 +34,26 @@ from booster_mjlab.robots.piplus.piplus_constants import (
     TORSO_BODY,
     get_piplus_robot_cfg,
 )
+from booster_mjlab.tasks.velocity.mdp.gait_phase import (
+    GaitPhaseActionCfg,
+    gait_foot_height_penalty,
+    gait_phase_obs,
+    stand_flag_obs,
+)
 from booster_mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
 
 # Booster's foot-clearance target is 0.06 m for the K1 (base height 0.51 m).
 # Pi Plus stands at 0.358 m, so scale by the height ratio (0.7).
 FOOT_TARGET_HEIGHT = 0.04
+
+# Gait phase: the policy sets the clock frequency inside this range (Hz). The
+# reference sole height is a half-sine bump with this peak (m).
+GAIT_FREQ_RANGE_HZ = (1.0, 2.0)
+GAIT_REFERENCE_PEAK_HEIGHT = 0.03
+GAIT_FOOT_HEIGHT_WEIGHT = -1.0
+# The penalty is 2x for a total command (|v_xy| + |w_z|) below 0.3.
+GAIT_LOW_SPEED_THRESHOLD = 0.3
+GAIT_LOW_SPEED_SCALE = 2.0
 
 # Sensor names of the Pi Plus XML (the K1 XML calls them imu_lin_vel/imu_ang_vel).
 _SENSOR_REMAP = {
@@ -162,6 +179,13 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     assert isinstance(joint_pos_action, JointPositionActionCfg)
     joint_pos_action.scale = PIPLUS_ACTION_SCALE
 
+    # One extra action dimension (last) sets the gait clock frequency.
+    cfg.actions["gait_phase"] = GaitPhaseActionCfg(
+        entity_name="robot",
+        freq_min=GAIT_FREQ_RANGE_HZ[0],
+        freq_max=GAIT_FREQ_RANGE_HZ[1],
+    )
+
     cfg.viewer.body_name = ROOT_BODY
 
     # Observation sensors: map the K1 sensor names onto the Pi Plus XML's sensors.
@@ -170,6 +194,16 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
             params = getattr(term, "params", None)
             if params and params.get("sensor_name") in _SENSOR_REMAP:
                 params["sensor_name"] = _SENSOR_REMAP[params["sensor_name"]]
+
+    # The actor and the critic see the gait phase as (sin, cos), and a flag
+    # that is 1 when all velocity commands are zero.
+    for group in ("actor", "critic"):
+        cfg.observations[group].terms["gait_phase"] = ObservationTermCfg(
+            func=gait_phase_obs
+        )
+        cfg.observations[group].terms["stand"] = ObservationTermCfg(
+            func=stand_flag_obs, params={"command_name": "twist"}
+        )
 
     assert cfg.commands is not None
     twist_cmd = cfg.commands["twist"]
@@ -193,7 +227,7 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     # base roll/pitch rate (-0.01 -> -0.003) and whole-body angular momentum
     # (-0.005 -> -0.002).
     upright = cfg.rewards["upright"]
-    upright.weight = 0.5
+    upright.weight = 0.05  # 10x lower than the 0.5 above
     upright.params["std_standing"] = math.sqrt(0.28)
     upright.params["std_walking"] = math.sqrt(0.35)
     upright.params["std_running"] = math.sqrt(0.5)
@@ -204,6 +238,27 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         cfg.rewards[reward_name].params["asset_cfg"].site_names = SITE_NAMES
     cfg.rewards["foot_clearance"].params["target_height"] = FOOT_TARGET_HEIGHT
     cfg.rewards["foot_swing_height"].params["target_height"] = FOOT_TARGET_HEIGHT
+
+    # Penalty for a foot lower than the reference height of the gait phase.
+    cfg.rewards["gait_foot_height"] = RewardTermCfg(
+        func=gait_foot_height_penalty,
+        weight=GAIT_FOOT_HEIGHT_WEIGHT,
+        params={
+            "height_sensor_name": "foot_height_scan",
+            "command_name": "twist",
+            "peak_height": GAIT_REFERENCE_PEAK_HEIGHT,
+            "command_threshold": 0.05,
+            "low_speed_threshold": GAIT_LOW_SPEED_THRESHOLD,
+            "low_speed_scale": GAIT_LOW_SPEED_SCALE,
+        },
+    )
+
+    # Soft landing penalty: 2x the Booster stages (-0.0001/-0.001/-0.005).
+    cfg.curriculum["soft_landing_weight"].params["stages"] = [
+        {"step": 0, "weight": -0.0002},
+        {"step": 1000 * 24, "weight": -0.002},
+        {"step": 7000 * 24, "weight": -0.01},
+    ]
 
     posture = cfg.rewards["upper_body_posture"].params
     posture["asset_cfg"].joint_names = _UPPER_BODY_JOINTS

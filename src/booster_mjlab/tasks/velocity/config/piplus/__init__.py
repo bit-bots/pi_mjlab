@@ -5,7 +5,7 @@ from booster_mjlab.tasks.velocity.config._amp_wrapper import with_amp_obs_group
 from booster_mjlab.tasks.velocity.rl.runner import VelocityAmpOnPolicyRunner
 
 from .env_cfgs import piplus_flat_env_cfg
-from .rl_cfg import piplus_amp_ppo_runner_cfg
+from .rl_cfg import piplus_amp_ppo_runner_cfg, piplus_amp_ppo_symmetric_runner_cfg
 
 # Discriminator joint features: all leg joints (incl. ankle roll) and the arms.
 # The v2 reference is retargeted with the ankle-roll link as the foot IK target
@@ -40,11 +40,13 @@ def _with_amp_reset_cfg(env_cfg, runner_cfg):
 
 _AMP_TASKS = {
     # TODO: "Rough-Amp" needs piplus_rough_env_cfg (raises NotImplementedError).
-    "Flat-Amp": piplus_flat_env_cfg,
+    "Flat-Amp": (piplus_flat_env_cfg, piplus_amp_ppo_runner_cfg),
+    # Left/right symmetry data augmentation in PPO (as the K1 "Flat-Amp-DA").
+    "Flat-Amp-DA": (piplus_flat_env_cfg, piplus_amp_ppo_symmetric_runner_cfg),
 }
 
-for _name, _env_cfg_fn in _AMP_TASKS.items():
-    _rl_cfg = piplus_amp_ppo_runner_cfg()
+for _name, (_env_cfg_fn, _rl_cfg_fn) in _AMP_TASKS.items():
+    _rl_cfg = _rl_cfg_fn()
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-{_name}-HighTorque-PiPlus",
         env_cfg=_with_amp_reset_cfg(_env_cfg_fn(), _rl_cfg),

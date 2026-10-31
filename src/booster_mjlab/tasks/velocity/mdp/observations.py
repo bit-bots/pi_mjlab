@@ -7,6 +7,11 @@ from tensordict import TensorDict
 
 import torch
 
+from booster_mjlab.motion.motion_augmentations import (
+    _PIPLUS_JOINT_NAMES,
+    _piplus_mirror_mapping,
+)
+
 K1_JOINT_DIM = 22
 K1_ACTION_DIM = 22
 
@@ -321,3 +326,231 @@ flip_k1_parallel_critic_obs_left_right = partial(
     flip_k1_critic_obs_left_right,
     inverted_indices=K1_PARALLEL_INVERTED_JOINT_INDICES,
 )
+
+
+# ---------------------------------------------------------------------------
+# HighTorque Pi Plus left/right symmetry.
+#
+# The joint swap and the joint signs come from the motion mirror
+# (``_piplus_mirror_mapping``), so the policy mirror and the AMP dataset
+# mirror use the same rule: swap each l_X <-> r_X joint and negate all joints.
+# ---------------------------------------------------------------------------
+
+PIPLUS_JOINT_DIM = 20
+# 20 joint position targets, then 1 gait-phase frequency action (last).
+PIPLUS_ACTION_DIM = PIPLUS_JOINT_DIM + 1
+
+# Expected (term name, term dim) per observation group. The flip functions
+# use these offsets. ``_check_piplus_obs_layout`` compares them with the env.
+PIPLUS_ACTOR_TERMS: tuple[tuple[str, int], ...] = (
+    ("base_ang_vel", 3),
+    ("projected_gravity", 3),
+    ("joint_pos", PIPLUS_JOINT_DIM),
+    ("joint_vel", PIPLUS_JOINT_DIM),
+    ("actions", PIPLUS_ACTION_DIM),
+    ("command", 3),
+    ("gait_phase", 2),
+    ("stand", 1),
+)
+PIPLUS_CRITIC_TERMS: tuple[tuple[str, int], ...] = (
+    *PIPLUS_ACTOR_TERMS[:-2],
+    ("base_lin_vel", 3),
+    ("foot_height", 2),
+    ("foot_air_time", 2),
+    ("foot_contact", 2),
+    ("foot_contact_forces", 6),
+    ("gait_phase", 2),
+    ("stand", 1),
+)
+PIPLUS_POLICY_DIM = sum(dim for _, dim in PIPLUS_ACTOR_TERMS)  # 73
+PIPLUS_CRITIC_DIM = sum(dim for _, dim in PIPLUS_CRITIC_TERMS)  # 88
+
+
+def _term_slices(terms: tuple[tuple[str, int], ...]) -> dict[str, slice]:
+    slices: dict[str, slice] = {}
+    start = 0
+    for name, dim in terms:
+        slices[name] = slice(start, start + dim)
+        start += dim
+    return slices
+
+
+_PIPLUS_ACTOR_SLICES = _term_slices(PIPLUS_ACTOR_TERMS)
+_PIPLUS_CRITIC_SLICES = _term_slices(PIPLUS_CRITIC_TERMS)
+
+_piplus_index_map, _piplus_sign_map = _piplus_mirror_mapping()
+assert len(_piplus_index_map) == PIPLUS_JOINT_DIM
+PIPLUS_MIRROR_JOINT_NAMES: tuple[str, ...] = tuple(_PIPLUS_JOINT_NAMES)
+PIPLUS_MIRROR_INDEX_MAP: tuple[int, ...] = tuple(int(i) for i in _piplus_index_map)
+PIPLUS_MIRROR_SIGN_MAP: tuple[float, ...] = tuple(float(s) for s in _piplus_sign_map)
+
+_piplus_layout_checked = False
+
+
+def _check_piplus_obs_layout(env: VecEnv | None) -> None:
+    """Compare the env observation and action layout with the Pi Plus constants.
+
+    The check runs one time. It does nothing if the env does not supply the
+    managers (for example in unit tests that give ``env=None``).
+    """
+    global _piplus_layout_checked
+    if _piplus_layout_checked or env is None:
+        return
+    unwrapped = getattr(env, "unwrapped", env)
+    obs_manager = getattr(unwrapped, "observation_manager", None)
+    action_manager = getattr(unwrapped, "action_manager", None)
+    if obs_manager is None or action_manager is None:
+        return
+    for group, terms in (("actor", PIPLUS_ACTOR_TERMS), ("critic", PIPLUS_CRITIC_TERMS)):
+        names = list(obs_manager.active_terms[group])
+        dims = [int(d[-1]) for d in obs_manager.group_obs_term_dim[group]]
+        expected = list(terms)
+        if list(zip(names, dims)) != expected:
+            raise ValueError(
+                f"Pi Plus '{group}' observation layout mismatch: got "
+                f"{list(zip(names, dims))}, expected {expected}."
+            )
+    joint_term = action_manager.get_term("joint_pos")
+    joint_names = tuple(joint_term.target_names)
+    if joint_names != PIPLUS_MIRROR_JOINT_NAMES:
+        raise ValueError(
+            f"Pi Plus action joint order mismatch: got {joint_names}, "
+            f"expected {PIPLUS_MIRROR_JOINT_NAMES}."
+        )
+    if list(action_manager.active_terms) != ["joint_pos", "gait_phase"]:
+        raise ValueError(
+            "Pi Plus action terms must be ['joint_pos', 'gait_phase'], got "
+            f"{list(action_manager.active_terms)}."
+        )
+    _piplus_layout_checked = True
+
+
+def _switch_piplus_joints_left_right(joints: torch.Tensor) -> torch.Tensor:
+    """Swap the left and right Pi Plus joints and apply the mirror signs.
+
+    Joint order (env and motion data):
+    r_shoulder_pitch, r_shoulder_roll, r_upper_arm, r_elbow,
+    l_shoulder_pitch, l_shoulder_roll, l_upper_arm, l_elbow,
+    r_hip_pitch, r_hip_roll, r_thigh, r_calf, r_ankle_pitch, r_ankle_roll,
+    l_hip_pitch, l_hip_roll, l_thigh, l_calf, l_ankle_pitch, l_ankle_roll.
+
+    The Pi Plus XML mirrors each joint axis, so all joints change sign.
+    """
+    if joints.shape[1] != PIPLUS_JOINT_DIM:
+        raise ValueError(
+            f"Unsupported joint tensor dim: {joints.shape[1]}. "
+            f"Expected {PIPLUS_JOINT_DIM}."
+        )
+    index_map = torch.as_tensor(PIPLUS_MIRROR_INDEX_MAP, device=joints.device)
+    sign_map = joints.new_tensor(PIPLUS_MIRROR_SIGN_MAP)
+    return joints[:, index_map] * sign_map
+
+
+def _flip_piplus_action_block(action: torch.Tensor) -> torch.Tensor:
+    """Mirror a [B, 21] action block. The frequency action does not change."""
+    action = action.clone()
+    action[:, :PIPLUS_JOINT_DIM] = _switch_piplus_joints_left_right(
+        action[:, :PIPLUS_JOINT_DIM]
+    )
+    return action
+
+
+def flip_piplus_action_left_right(action: torch.Tensor) -> torch.Tensor:
+    if action.shape[1] != PIPLUS_ACTION_DIM:
+        raise ValueError(
+            f"Unsupported action dim: {action.shape[1]}. Expected {PIPLUS_ACTION_DIM}."
+        )
+    return _flip_piplus_action_block(action)
+
+
+def _flip_piplus_common_terms(
+    obs: torch.Tensor, slices: dict[str, slice]
+) -> None:
+    """Mirror, in place, the terms that the actor and the critic share."""
+    # base ang vel: [x, y, z] -> [-x, y, -z]
+    s = slices["base_ang_vel"]
+    obs[:, s] = obs[:, s] * obs.new_tensor([-1.0, 1.0, -1.0])
+    # projected gravity: [x, y, z] -> [x, -y, z]
+    s = slices["projected_gravity"]
+    obs[:, s] = obs[:, s] * obs.new_tensor([1.0, -1.0, 1.0])
+    # joint pos and joint vel
+    for name in ("joint_pos", "joint_vel"):
+        s = slices[name]
+        obs[:, s] = _switch_piplus_joints_left_right(obs[:, s])
+    # last actions (20 joints and the frequency action)
+    s = slices["actions"]
+    obs[:, s] = _flip_piplus_action_block(obs[:, s])
+    # velocity command: [vx, vy, wz] -> [vx, -vy, -wz]
+    s = slices["command"]
+    obs[:, s] = obs[:, s] * obs.new_tensor([1.0, -1.0, -1.0])
+    # gait phase: the left swing (phase 0 to 0.5) becomes the right swing
+    # (phase 0.5 to 1). A half-cycle shift gives (sin, cos) -> (-sin, -cos).
+    s = slices["gait_phase"]
+    obs[:, s] = -obs[:, s]
+
+
+def flip_piplus_policy_obs_left_right(obs: torch.Tensor) -> torch.Tensor:
+    if obs.shape[1] != PIPLUS_POLICY_DIM:
+        raise ValueError(
+            f"Unsupported actor observation dim: {obs.shape[1]}. "
+            f"Expected {PIPLUS_POLICY_DIM}."
+        )
+    obs = obs.clone()
+    _flip_piplus_common_terms(obs, _PIPLUS_ACTOR_SLICES)
+    return obs
+
+
+def flip_piplus_critic_obs_left_right(obs: torch.Tensor) -> torch.Tensor:
+    if obs.shape[1] != PIPLUS_CRITIC_DIM:
+        raise ValueError(
+            f"Unsupported critic observation dim: {obs.shape[1]}. "
+            f"Expected {PIPLUS_CRITIC_DIM}."
+        )
+    obs = obs.clone()
+    slices = _PIPLUS_CRITIC_SLICES
+    _flip_piplus_common_terms(obs, slices)
+    # base lin vel: [x, y, z] -> [x, -y, z]
+    s = slices["base_lin_vel"]
+    obs[:, s] = obs[:, s] * obs.new_tensor([1.0, -1.0, 1.0])
+    # Per-foot scalars: swap the two feet.
+    for name in ("foot_height", "foot_air_time", "foot_contact"):
+        s = slices[name]
+        obs[:, s] = obs[:, s].flip(1)
+    # Foot contact forces: two 3D net forces in the world frame, with a
+    # sign-preserving log1p. Swap the feet and negate each y component.
+    s = slices["foot_contact_forces"]
+    forces = obs[:, s].reshape(-1, 2, 3).flip(1)
+    obs[:, s] = (forces * obs.new_tensor([1.0, -1.0, 1.0])).reshape(-1, 6)
+    return obs
+
+
+def augment_symmetries_piplus(
+    env: VecEnv | None, obs: TensorDict | None, actions: torch.Tensor | None
+) -> tuple[TensorDict | None, torch.Tensor | None]:
+    """Apply left/right symmetry for the HighTorque Pi Plus.
+
+    The output has the original samples first and the mirrored samples second.
+    Like the K1 function, the output observations contain only the "actor" and
+    the "critic" groups. The PPO update does not use other groups (for example
+    "amp") from the mini-batch.
+    """
+    _check_piplus_obs_layout(env)
+
+    if obs is not None:
+        actor_obs = obs["actor"]
+        critic_obs = obs["critic"]
+        n_envs = actor_obs.shape[0]
+        actor_aug = torch.cat(
+            (actor_obs, flip_piplus_policy_obs_left_right(actor_obs)), dim=0
+        )
+        critic_aug = torch.cat(
+            (critic_obs, flip_piplus_critic_obs_left_right(critic_obs)), dim=0
+        )
+        obs = TensorDict(
+            {"actor": actor_aug, "critic": critic_aug}, batch_size=(n_envs * 2,)
+        )
+
+    if actions is not None:
+        actions = torch.cat((actions, flip_piplus_action_left_right(actions)), dim=0)
+
+    return obs, actions
