@@ -34,9 +34,11 @@ from booster_mjlab.robots.piplus.piplus_constants import (
     TORSO_BODY,
     get_piplus_robot_cfg,
 )
+from booster_mjlab.tasks.velocity.mdp.rewards import standing_pose_deviation_l1
 from booster_mjlab.tasks.velocity.mdp.gait_phase import (
     GaitPhaseActionCfg,
     gait_foot_height_penalty,
+    gait_frequency_penalty,
     gait_phase_obs,
     stand_flag_obs,
 )
@@ -54,6 +56,8 @@ GAIT_FOOT_HEIGHT_WEIGHT = -1.0
 # The penalty is 2x for a total command (|v_xy| + |w_z|) below 0.3.
 GAIT_LOW_SPEED_THRESHOLD = 0.3
 GAIT_LOW_SPEED_SCALE = 2.0
+GAIT_FREQUENCY_WEIGHT = -0.05
+STAND_POSE_WEIGHT = -1.0
 
 # Sensor names of the Pi Plus XML (the K1 XML calls them imu_lin_vel/imu_ang_vel).
 _SENSOR_REMAP = {
@@ -251,6 +255,18 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
             "low_speed_threshold": GAIT_LOW_SPEED_THRESHOLD,
             "low_speed_scale": GAIT_LOW_SPEED_SCALE,
         },
+    )
+
+    # A small penalty for a high gait clock frequency.
+    cfg.rewards["gait_frequency"] = RewardTermCfg(
+        func=gait_frequency_penalty, weight=GAIT_FREQUENCY_WEIGHT
+    )
+
+    # At stand (command close to zero), keep the joints near the default pose.
+    cfg.rewards["stand_default_pose"] = RewardTermCfg(
+        func=standing_pose_deviation_l1,
+        weight=STAND_POSE_WEIGHT,
+        params={"command_name": "twist", "command_threshold": 0.05},
     )
 
     # Soft landing penalty: 2x the Booster stages (-0.0001/-0.001/-0.005).

@@ -134,3 +134,16 @@ def gait_foot_height_penalty(
     low_speed = (total_command < low_speed_threshold).float()
     scale = 1.0 + (low_speed_scale - 1.0) * low_speed
     return cost * moving * scale
+
+
+def gait_frequency_penalty(
+    env: "ManagerBasedRlEnv", action_name: str = "gait_phase"
+) -> torch.Tensor:
+    """Penalty for a high gait clock frequency. Shape [B].
+
+    The value is 0 at the lowest frequency and 1 at the highest frequency, so
+    the policy does not keep the clock at the maximum without need.
+    """
+    term = env.action_manager.get_term(action_name)
+    low = term._freq_mid - term._freq_half
+    return (term.frequency - low) / (2.0 * term._freq_half)
