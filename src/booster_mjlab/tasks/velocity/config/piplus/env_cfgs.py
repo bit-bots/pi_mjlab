@@ -58,6 +58,10 @@ GAIT_LOW_SPEED_THRESHOLD = 0.3
 GAIT_LOW_SPEED_SCALE = 2.0
 GAIT_FREQUENCY_WEIGHT = -0.05
 STAND_POSE_WEIGHT = -1.0
+# Linear velocity tracking at very small commands (norm 0 to 0.2 m/s): half the
+# tolerance and twice the reward. Both fade out over the next 0.1 m/s.
+LOW_COMMAND_STD_SCALE = 0.5
+LOW_COMMAND_WEIGHT_SCALE = 2.0
 
 # Sensor names of the Pi Plus XML (the K1 XML calls them imu_lin_vel/imu_ang_vel).
 _SENSOR_REMAP = {
@@ -222,6 +226,9 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         rf"(?!({ROOT_BODY}|{TORSO_BODY})$).*",
     )
 
+    track_linear = cfg.rewards["track_linear_velocity"].params
+    track_linear["low_command_std_scale"] = LOW_COMMAND_STD_SCALE
+    track_linear["low_command_weight_scale"] = LOW_COMMAND_WEIGHT_SCALE
     cfg.rewards["upright"].params["asset_cfg"].body_names = (ROOT_BODY,)
     cfg.rewards["body_ang_vel"].params["asset_cfg"].body_names = (ROOT_BODY,)
 

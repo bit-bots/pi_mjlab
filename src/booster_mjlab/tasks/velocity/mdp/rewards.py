@@ -25,11 +25,20 @@ def track_linear_velocity(
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
     relative_std: float = 0.75,
     progress_weight: float = 0.0,
+    low_command_limit: float = 0.2,
+    low_command_fade: float = 0.1,
+    low_command_std_scale: float = 1.0,
+    low_command_weight_scale: float = 1.0,
 ) -> torch.Tensor:
     """Reward for tracking the commanded base linear velocity.
 
     The commanded z velocity is assumed to be zero. The progress term, when
     enabled, still scores the xy error only.
+
+    For a very small command (norm up to ``low_command_limit``), the tolerance
+    is multiplied by ``low_command_std_scale`` and the reward by
+    ``low_command_weight_scale``. Both effects fade out linearly over the next
+    ``low_command_fade`` of command norm, so that there is no step.
     """
     asset: Entity = env.scene[asset_cfg.name]
     command = env.command_manager.get_command(command_name)
@@ -40,15 +49,18 @@ def track_linear_velocity(
 
     cmd_norm = torch.norm(command[:, :2], dim=1)
     sigma = torch.clamp(relative_std * cmd_norm, min=std_at_rest, max=std)
+    low = torch.clamp(1.0 - (cmd_norm - low_command_limit) / low_command_fade, 0.0, 1.0)
+    sigma = sigma * (1.0 + (low_command_std_scale - 1.0) * low)
+    weight_scale = 1.0 + (low_command_weight_scale - 1.0) * low
     tracking = torch.exp(-(xy_error_sq + z_error_sq) / torch.square(sigma))
     if progress_weight <= 0.0:
-        return tracking
+        return tracking * weight_scale
 
     xy_error = torch.sqrt(xy_error_sq)
     progress = torch.clamp(
         1.0 - xy_error / torch.clamp(cmd_norm, min=std_at_rest), 0.0, 1.0
     )
-    return (1.0 - progress_weight) * tracking + progress_weight * progress
+    return ((1.0 - progress_weight) * tracking + progress_weight * progress) * weight_scale
 
 
 def standing_pose_deviation_l1(
