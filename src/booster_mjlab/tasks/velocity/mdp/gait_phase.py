@@ -30,13 +30,23 @@ class GaitPhaseActionCfg(ActionTermCfg):
     """Clock frequency in Hz for a policy action of -inf."""
     freq_max: float = 2.0
     """Clock frequency in Hz for a policy action of +inf."""
+    command_name: str = "twist"
+    """Velocity command. When all three components are zero, the clock pauses."""
+    stand_threshold: float = 1e-3
+    """Command magnitude below which the robot stands (as for the stand flag)."""
 
     def build(self, env: "ManagerBasedRlEnv") -> "GaitPhaseAction":
         return GaitPhaseAction(self, env)
 
 
 class GaitPhaseAction(ActionTerm):
-    """Gait clock. Action 0 gives the middle frequency; ``tanh`` bounds it."""
+    """Gait clock. Action 0 gives the middle frequency; ``tanh`` bounds it.
+
+    When the robot stands (all velocity commands zero), the clock runs on to the
+    next double support phase (phase 0 or 0.5, both feet on the ground) and
+    pauses there. When a non-zero command comes back, the clock starts again
+    from that double support phase.
+    """
 
     def __init__(self, cfg: GaitPhaseActionCfg, env: "ManagerBasedRlEnv"):
         super().__init__(cfg, env)
@@ -57,7 +67,14 @@ class GaitPhaseAction(ActionTerm):
     def process_actions(self, actions: torch.Tensor) -> None:
         self._raw_action[:] = actions
         self.frequency = self._freq_mid + self._freq_half * torch.tanh(actions[:, 0])
-        self.phase = (self.phase + self.frequency * self._env.step_dt) % 1.0
+        advanced = self.phase + self.frequency * self._env.step_dt
+        command = self._env.command_manager.get_command(self.cfg.command_name)
+        assert command is not None, f"Command '{self.cfg.command_name}' not found."
+        stand = command[:, :3].abs().amax(dim=1) < self.cfg.stand_threshold
+        # Next double support phase at or after the current phase (0.5 steps).
+        next_double_support = torch.ceil(self.phase / 0.5) * 0.5
+        advanced = torch.where(stand, torch.minimum(advanced, next_double_support), advanced)
+        self.phase = advanced % 1.0
 
     def apply_actions(self) -> None:
         # The phase only changes the clock. No joint target comes from it.

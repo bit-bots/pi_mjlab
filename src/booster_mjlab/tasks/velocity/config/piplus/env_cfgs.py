@@ -361,6 +361,13 @@ def piplus_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.curriculum.pop("terrain_levels", None)
 
     if play:
+        # Training draws these once per env at startup. The viewer has one env,
+        # so it draws all of them again at every reset: each reset gives a new
+        # randomized robot, as one more training env. Training is unchanged.
+        for name in ("floor_friction", "foot_friction", "encoder_bias", "pd_gains", "trunk_inertia", "limb_inertia"):
+            if name in cfg.events:
+                cfg.events[name].mode = "reset"
+
         commands = cfg.commands
         assert commands is not None
         twist_cmd = commands["twist"]
