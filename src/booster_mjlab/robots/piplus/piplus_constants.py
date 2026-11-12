@@ -2,15 +2,12 @@
 
 The robot model (``xmls/piplus.xml`` + meshes) is a byte-identical copy of the
 Pi Plus model used by the AMP_mjlab walk task and the GMR retarget pipeline.
-The actuators (PD gains, effort limit, armature, friction loss, 0-5 physics-step
-latency) are the same numbers as AMP_mjlab's ``piplus_constants.py``, so a
-policy trained here matches the real robot's actuation:
+The arm actuators are position servos (kp 6, kd 0.6, effort 10, armature 0.01317,
+frictionloss 0.2, 0-5 physics-step latency). The leg actuators use the model from
+the system identification of the real robot (see "Leg actuator model" below).
 
-* arms:      kp 6,  kd 0.6, effort 10, armature 0.01317, frictionloss 0.2
-* hip roll:  kp 50, kd 1.4, effort 20, armature 0.01316, frictionloss 0.2
-* other leg: kp 50, kd 1.1, effort 20, armature 0.01316, frictionloss 0.2
-
-The only changes to the spec are additions that do not affect the dynamics:
+The changes to the spec: the leg joint force cap (LEG_FORCE_CAP), and additions
+that do not affect the dynamics:
 the XML's own ``<position>`` actuators are deleted (mjlab re-adds them from the
 configs below) and two ``*_foot_sole`` sites are added for the foot-clearance
 sensor.
@@ -18,6 +15,7 @@ sensor.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import mujoco
@@ -28,6 +26,7 @@ from mjlab.entity.entity import EntityArticulationInfoCfg
 from mjlab.utils.spec_config import CollisionCfg
 
 from booster_mjlab import BOOSTER_MJLAB_SRC_PATH
+from booster_mjlab.robots.piplus.leg_motor import LegMotorActuatorCfg
 
 ##
 # MJCF and assets.
@@ -63,6 +62,11 @@ def get_spec() -> mujoco.MjSpec:
         for joint in spec.joints:
             if joint.type != mujoco.mjtJoint.mjJNT_FREE:
                 joint.damping = np.zeros(3)
+    # Leg joint force cap above the torque limit of the model (see LEG_FORCE_CAP).
+    for joint in spec.joints:
+        if re.fullmatch("|".join(LEG_JOINT_NAMES), joint.name):
+            joint.actfrcrange = [-LEG_FORCE_CAP, LEG_FORCE_CAP]
+            joint.actfrclimited = mujoco.mjtLimited.mjLIMITED_TRUE
     # Drop the XML's built-in <position> actuators: mjlab re-adds them from the
     # actuator configs below, so keeping them would double the actuation.
     for act in list(spec.actuators):
@@ -97,33 +101,65 @@ PIPLUS_ACTUATOR_ARM = BuiltinPositionActuatorCfg(
     delay_max_lag=ACTUATOR_LAG_MAX,
 )
 
-# Hip roll has a stiffer derivative gain (kd 1.4) for lateral stability.
-PIPLUS_ACTUATOR_HIP_ROLL = BuiltinPositionActuatorCfg(
-    target_names_expr=(".*_hip_roll_joint",),
-    stiffness=50.0,
-    damping=1.4,
-    effort_limit=20.0,
-    armature=0.01316,
-    frictionloss=0.2,
-    delay_min_lag=ACTUATOR_LAG_MIN,
-    delay_max_lag=ACTUATOR_LAG_MAX,
+##
+# Leg actuator model (system identification of the real robot, handoff
+# SIM_RL_HANDOFF.md). All 12 leg joints share one model:
+#
+# * PD gains kp 50, kd 2.0 (hip roll too).
+# * Armature 0.02, Coulomb friction loss 0.3 Nm, no passive viscous damping
+#   (REMOVE_PASSIVE_DAMPING above).
+# * Torque-speed limit on the driving side only (stall torque 32 Nm, no-load
+#   speed 8 rad/s, limit 20 Nm). The limit is 20 Nm up to 3 rad/s and 0 Nm from
+#   8 rad/s on (no braking by the motor itself). A braking torque (torque against
+#   the joint velocity) is limited to 20 Nm at every speed (leg_motor.py).
+# * The PD law runs explicitly in every physics step (LegMotorActuator) because
+#   the torque limit depends on the joint velocity of that step.
+# * Command delay of 2 to 4 physics steps (10 to 20 ms): the whole round trip of
+#   the real actuator, one value per environment for all leg joints
+#   (``randomize_leg_actuators``, mdp/actuator_model.py).
+#
+# These are the nominal values. ``randomize_leg_actuators`` and the
+# armature/friction events of the Pi Plus env cfg randomize them per environment.
+##
+
+LEG_KP = 50.0
+LEG_KD = 2.0
+LEG_ARMATURE = 0.02
+LEG_FRICTIONLOSS = 0.3
+LEG_STALL_TORQUE = 32.0  # Nm; with LEG_EFFORT_LIMIT it gives the knee at 3 rad/s
+LEG_EFFORT_LIMIT = 20.0  # Nm; TAU_PEAK and TAU_BRAKE of the handoff
+LEG_NO_LOAD_SPEED = 8.0  # rad/s; W0 of the handoff
+# MuJoCo cap of the leg motors and of the leg joints (actuatorfrcrange). It is
+# above LEG_EFFORT_LIMIT so that the torque randomization (up to x1.1 x1.03)
+# is not cut by it. The torque limit of the model is LEG_EFFORT_LIMIT.
+LEG_FORCE_CAP = 25.0
+# Round trip of the real actuator (command to torque in the joint state): 10 to
+# 20 ms. The model has this as the command delay only, with no extra delay of
+# the joint state in the observation.
+LEG_DELAY_LAG_MIN = 2  # physics steps (10 ms)
+LEG_DELAY_LAG_MAX = 4  # physics steps (20 ms)
+LEG_JOINT_NAMES = (
+    ".*_hip_pitch_joint",
+    ".*_hip_roll_joint",
+    ".*_thigh_joint",
+    ".*_calf_joint",
+    ".*_ankle_pitch_joint",
+    ".*_ankle_roll_joint",
 )
 
-PIPLUS_ACTUATOR_LEG = BuiltinPositionActuatorCfg(
-    target_names_expr=(
-        ".*_hip_pitch_joint",
-        ".*_thigh_joint",
-        ".*_calf_joint",
-        ".*_ankle_pitch_joint",
-        ".*_ankle_roll_joint",
-    ),
-    stiffness=50.0,
-    damping=1.1,
-    effort_limit=20.0,
-    armature=0.01316,
-    frictionloss=0.2,
-    delay_min_lag=ACTUATOR_LAG_MIN,
-    delay_max_lag=ACTUATOR_LAG_MAX,
+PIPLUS_ACTUATOR_LEG = LegMotorActuatorCfg(
+    target_names_expr=LEG_JOINT_NAMES,
+    stiffness=LEG_KP,
+    damping=LEG_KD,
+    effort_limit=LEG_FORCE_CAP,
+    saturation_effort=LEG_STALL_TORQUE,
+    velocity_limit=LEG_NO_LOAD_SPEED,
+    armature=LEG_ARMATURE,
+    frictionloss=LEG_FRICTIONLOSS,
+    delay_min_lag=LEG_DELAY_LAG_MIN,
+    delay_max_lag=LEG_DELAY_LAG_MAX,
+    # The lag is set once per environment by randomize_leg_actuators and again after every reset by apply_leg_lags. Hold it.
+    delay_hold_prob=1.0,
 )
 
 ##
@@ -169,33 +205,13 @@ FULL_COLLISION = CollisionCfg(
 )
 
 PIPLUS_ARTICULATION = EntityArticulationInfoCfg(
-    actuators=(PIPLUS_ACTUATOR_ARM, PIPLUS_ACTUATOR_HIP_ROLL, PIPLUS_ACTUATOR_LEG),
+    actuators=(PIPLUS_ACTUATOR_ARM, PIPLUS_ACTUATOR_LEG),
     soft_joint_pos_limit_factor=0.9,
 )
 
 
-def _build_action_scale(
-    articulation: EntityArticulationInfoCfg, factor: float
-) -> dict[str, float]:
-    """joint-name regex -> factor * effort_limit / stiffness (Booster's rule)."""
-    out: dict[str, float] = {}
-    for a in articulation.actuators:
-        assert a.effort_limit is not None and a.stiffness is not None
-        for n in a.target_names_expr:
-            out[n] = factor * a.effort_limit / a.stiffness
-    return out
-
-
 # Action scale per joint (rad per unit action).
 #
-# PIPLUS_ACTION_SCALE_RECOMPUTED applies Booster's rule 0.25 * effort / kp to the
-# Pi Plus actuators: legs and hip roll 0.1, arms 0.417. Its legs move only 0.1 rad
-# per unit, so the action-rate penalty (-0.1, tuned for the K1) was ~6x stricter per
-# rad^2 than on the K1, and the policy's gait stayed slow (speed capped at ~1 m/s).
-PIPLUS_ACTION_SCALE_RECOMPUTED: dict[str, float] = _build_action_scale(
-    PIPLUS_ARTICULATION, 0.25
-)
-
 # PIPLUS_ACTION_SCALE is Booster's ORIGINAL K1 scale, copied by joint type:
 #   hip pitch 0.2125, hip roll 0.2375, hip yaw (thigh) 0.1197, knee (calf) 0.35,
 #   ankle pitch/roll 0.1915, arms (shoulder/elbow) 0.35.
@@ -214,8 +230,6 @@ PIPLUS_ACTION_SCALE: float | dict[str, float] = {
     r".*_upper_arm_joint": 0.35,
     r".*_elbow_joint": 0.35,
 }
-# Flat scale of the older AMP_mjlab setup, for reference.
-PIPLUS_ACTION_SCALE_FLAT: float = 0.1
 
 
 def get_piplus_robot_cfg(

@@ -332,3 +332,23 @@ class reset_from_pose_pool:
         )
         asset.write_root_link_velocity_to_sim(root_vel, env_ids=env_ids)
         asset.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=env_ids)
+
+
+def randomize_gyro_bias(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    max_bias: float = 0.01,
+) -> None:
+    """Per-environment gyro offset in rad/s, uniform in +/- ``max_bias`` per axis.
+
+    The measured gyro bias of the real robots is up to 0.01 rad/s and differs per
+    robot. The actor gyro (``imu_gyro_biased``) adds it. The critic sees the true
+    value.
+    """
+    if not hasattr(env, "gyro_bias"):
+        env.gyro_bias = torch.zeros(env.num_envs, 3, device=env.device)
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    env.gyro_bias[env_ids] = (
+        2.0 * torch.rand(env_ids.shape[0], 3, device=env.device) - 1.0
+    ) * max_bias

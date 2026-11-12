@@ -75,3 +75,13 @@ def joint_vel_filtered(
     default_joint_vel = asset.data.default_joint_vel
     assert default_joint_vel is not None
     return state["filtered"] - default_joint_vel[:, jnt_ids]
+
+
+def imu_gyro_biased(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+    """Gyro (base angular velocity) reading with the per-environment offset of
+    ``randomize_gyro_bias``. Actor-only variant of ``builtin_sensor``; the
+    critic keeps the true reading."""
+    gyro = env.scene[sensor_name].data
+    bias = getattr(env, "gyro_bias", None)
+    return gyro if bias is None else gyro + bias
+

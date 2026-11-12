@@ -11,12 +11,14 @@ import dataclasses
 import math
 
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef
+from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from mjlab.utils.spec_config import CollisionCfg
 from mjlab.tasks.velocity import mdp
 
@@ -34,6 +36,9 @@ from booster_mjlab.robots.piplus.piplus_constants import (
     TORSO_BODY,
     get_piplus_robot_cfg,
 )
+from booster_mjlab.mdp.actuator_model import apply_leg_lags, randomize_leg_actuators
+from booster_mjlab.mdp.events import randomize_gyro_bias
+from booster_mjlab.mdp.observations import imu_gyro_biased
 from booster_mjlab.tasks.velocity.mdp.rewards import standing_pose_deviation_l1
 from booster_mjlab.tasks.velocity.mdp.gait_phase import (
     GaitPhaseActionCfg,
@@ -296,6 +301,53 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     assert cfg.curriculum is not None
     assert "command_vel" in cfg.curriculum
 
+    # Actuator model of the real robot (system identification). The nominal
+    # model is in piplus_constants.py. Once per environment (startup event; the
+    # many parallel environments cover the spread, and a draw at every reset costs
+    # time): PD gains, torque limit, speed limit and command delay of the legs
+    # (randomize_leg_actuators; the delay is the whole round trip of the actuator,
+    # with no extra delay of the observation), armature and Coulomb friction per
+    # leg joint, and a gyro offset. The arms keep the generic pd_gains event.
+    # The per-environment gyro offset (randomize_gyro_bias, +/-0.01 rad/s) covers part of the
+    # gyro error, so the uniform noise is lower: +/-0.15 rad/s instead of +/-0.2.
+    cfg.observations["actor"].terms["base_ang_vel"].noise = Unoise(n_min=-0.15, n_max=0.15)
+    # Actuator index 0 is the arm group (PIPLUS_ARTICULATION = (ARM, LEG)).
+    cfg.events["pd_gains"].params["asset_cfg"] = SceneEntityCfg("robot", actuator_ids=[0])
+
+    def _legs() -> SceneEntityCfg:
+        # One SceneEntityCfg per event: resolving rewrites the joint names.
+        return SceneEntityCfg(
+            "robot",
+            joint_names=(".*_(hip_pitch|hip_roll|thigh|calf|ankle_pitch|ankle_roll)_joint",),
+        )
+
+    cfg.events["leg_actuators"] = EventTermCfg(
+        func=randomize_leg_actuators, mode="startup", params={}
+    )
+    cfg.events["leg_lags"] = EventTermCfg(
+        func=apply_leg_lags, mode="reset", params={}
+    )
+    cfg.events["leg_armature"] = EventTermCfg(
+        func=dr.joint_armature,
+        mode="startup",
+        params={"asset_cfg": _legs(), "operation": "abs", "ranges": (0.013, 0.035)},
+    )
+    cfg.events["leg_frictionloss"] = EventTermCfg(
+        func=dr.joint_friction,
+        mode="startup",
+        params={"asset_cfg": _legs(), "operation": "abs", "ranges": (0.1, 0.6)},
+    )
+    cfg.events["gyro_bias"] = EventTermCfg(
+        func=randomize_gyro_bias, mode="startup", params={"max_bias": 0.01}
+    )
+    # The critic shares some actor term objects: copy before the swap.
+    for _name, _fn in (
+        ("base_ang_vel", imu_gyro_biased),
+    ):
+        _term = dataclasses.replace(cfg.observations["actor"].terms[_name])
+        _term.func = _fn
+        cfg.observations["actor"].terms[_name] = _term
+
     if play:
         cfg.episode_length_s = int(1e9)
         cfg.observations["actor"].enable_corruption = False
@@ -364,7 +416,10 @@ def piplus_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         # Training draws these once per env at startup. The viewer has one env,
         # so it draws all of them again at every reset: each reset gives a new
         # randomized robot, as one more training env. Training is unchanged.
-        for name in ("floor_friction", "foot_friction", "encoder_bias", "pd_gains", "trunk_inertia", "limb_inertia"):
+        for name in (
+            "floor_friction", "foot_friction", "encoder_bias", "pd_gains", "trunk_inertia", "limb_inertia",
+            "leg_actuators", "leg_armature", "leg_frictionloss", "gyro_bias",
+        ):
             if name in cfg.events:
                 cfg.events[name].mode = "reset"
 
