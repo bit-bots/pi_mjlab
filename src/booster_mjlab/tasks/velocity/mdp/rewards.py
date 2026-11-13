@@ -7,7 +7,7 @@ import torch
 from mjlab.entity import Entity
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from mjlab.utils.lab_api.math import quat_apply_inverse
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
 from mjlab.utils.lab_api.string import resolve_matching_names_values
 
 if TYPE_CHECKING:
@@ -84,6 +84,53 @@ def standing_pose_deviation_l1(
     standing_scale = 1.0 - (total_speed / command_threshold).clamp(max=1.0)
 
     return deviation * standing_scale
+
+
+def feet_yaw_relative(
+    env: "ManagerBasedRlEnv",
+    base_cfg: SceneEntityCfg,
+    foot_cfg: SceneEntityCfg,
+    foot_yaw_offsets: tuple[float, ...] = (0.0, 0.0),
+) -> torch.Tensor:
+    """Yaw of each foot relative to the base heading, shape [B, n_feet] in rad.
+
+    Both x axes are projected on the ground plane. ``foot_yaw_offsets`` removes
+    the constant angle between the foot link frame and the sole direction.
+    """
+    asset: Entity = env.scene[base_cfg.name]
+    base_x = matrix_from_quat(asset.data.body_link_quat_w[:, base_cfg.body_ids[0]])[:, :2, 0]
+    foot_x = matrix_from_quat(asset.data.body_link_quat_w[:, foot_cfg.body_ids])[:, :, :2, 0]
+    base_x = base_x.unsqueeze(1)
+    cross = base_x[..., 0] * foot_x[..., 1] - base_x[..., 1] * foot_x[..., 0]
+    dot = (base_x * foot_x).sum(dim=-1)
+    yaw = torch.atan2(cross, dot)
+    offsets = torch.tensor(foot_yaw_offsets, device=yaw.device, dtype=yaw.dtype)
+    return torch.remainder(yaw - offsets + torch.pi, 2.0 * torch.pi) - torch.pi
+
+
+def feet_yaw_parallel_penalty(
+    env: "ManagerBasedRlEnv",
+    command_name: str,
+    base_cfg: SceneEntityCfg,
+    foot_cfg: SceneEntityCfg,
+    foot_yaw_offsets: tuple[float, ...] = (0.0, 0.0),
+    rotation_threshold: float = 0.3,
+    rotation_fade: float = 0.2,
+) -> torch.Tensor:
+    """Penalty (mean squared yaw of both feet relative to the base heading, in
+    rad^2) so that the feet stay parallel to the robot's forward direction.
+
+    It is active when the robot walks straight and when it stands. It fades out
+    linearly when a yaw rate is commanded: full at ``|wz cmd|`` up to
+    ``rotation_threshold`` (rad/s), zero ``rotation_fade`` above it.
+    """
+    command = env.command_manager.get_command(command_name)
+    assert command is not None, f"Command '{command_name}' not found."
+    yaw = feet_yaw_relative(env, base_cfg, foot_cfg, foot_yaw_offsets)
+    gate = torch.clamp(
+        1.0 - (torch.abs(command[:, 2]) - rotation_threshold) / rotation_fade, 0.0, 1.0
+    )
+    return torch.mean(torch.square(yaw), dim=1) * gate
 
 
 def variable_upright(

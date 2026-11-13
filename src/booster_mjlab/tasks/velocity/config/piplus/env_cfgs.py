@@ -41,7 +41,10 @@ from booster_mjlab.robots.piplus.piplus_constants import (
 from booster_mjlab.mdp.actuator_model import apply_leg_lags, randomize_leg_actuators
 from booster_mjlab.mdp.events import randomize_gyro_bias, randomize_imu_mounting_bias
 from booster_mjlab.mdp.observations import imu_gyro_biased, imu_projected_gravity_biased
-from booster_mjlab.tasks.velocity.mdp.rewards import standing_pose_deviation_l1
+from booster_mjlab.tasks.velocity.mdp.rewards import (
+    feet_yaw_parallel_penalty,
+    standing_pose_deviation_l1,
+)
 from booster_mjlab.tasks.velocity.mdp.gait_phase import (
     GaitPhaseActionCfg,
     gait_foot_height_penalty,
@@ -121,6 +124,9 @@ def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
 # Minimum base height (m) before the episode ends; standing height is 0.357.
 MIN_BASE_HEIGHT = 0.25
+
+# Weight of the feet-parallel (yaw) penalty. It is a mean squared angle in rad^2.
+FEET_YAW_PARALLEL_WEIGHT = -1.0
 
 
 def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
@@ -294,6 +300,21 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         func=standing_pose_deviation_l1,
         weight=STAND_POSE_WEIGHT,
         params={"command_name": "twist", "command_threshold": 0.05},
+    )
+
+    # Feet parallel to the robot's heading (yaw). Active when walking straight and
+    # when standing; it fades out when a yaw rate is commanded (the feet turn then).
+    # The mean squared yaw of the walk policy was 0.10 rad^2 (rms 18 deg) before it.
+    cfg.rewards["feet_yaw_parallel"] = RewardTermCfg(
+        func=feet_yaw_parallel_penalty,
+        weight=FEET_YAW_PARALLEL_WEIGHT,
+        params={
+            "command_name": "twist",
+            "base_cfg": SceneEntityCfg("robot", body_names=(ROOT_BODY,)),
+            "foot_cfg": SceneEntityCfg("robot", body_names=FOOT_BODIES),
+            "rotation_threshold": 0.3,
+            "rotation_fade": 0.2,
+        },
     )
 
     # Soft landing penalty: 2x the Booster stages (-0.0001/-0.001/-0.005).
