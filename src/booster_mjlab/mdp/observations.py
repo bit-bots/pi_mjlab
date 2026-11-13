@@ -77,11 +77,27 @@ def joint_vel_filtered(
     return state["filtered"] - default_joint_vel[:, jnt_ids]
 
 
+def _apply_imu_bias(env: ManagerBasedRlEnv, vec: torch.Tensor) -> torch.Tensor:
+    """Left-multiply a (num_envs, 3) body-frame vector by the IMU mounting
+    rotation of ``randomize_imu_mounting_bias`` (identity if not set)."""
+    rot = getattr(env, "imu_bias_rot", None)
+    if rot is None:
+        return vec
+    return torch.bmm(rot, vec.unsqueeze(-1)).squeeze(-1)
+
+
 def imu_gyro_biased(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
-    """Gyro (base angular velocity) reading with the per-environment offset of
-    ``randomize_gyro_bias``. Actor-only variant of ``builtin_sensor``; the
-    critic keeps the true reading."""
-    gyro = env.scene[sensor_name].data
+    """Gyro (base angular velocity) reading with the IMU mounting rotation and
+    the per-environment offset of ``randomize_gyro_bias``. Actor-only variant of
+    ``builtin_sensor``; the critic keeps the true reading."""
+    gyro = _apply_imu_bias(env, env.scene[sensor_name].data)
     bias = getattr(env, "gyro_bias", None)
     return gyro if bias is None else gyro + bias
 
+
+def imu_projected_gravity_biased(
+    env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+) -> torch.Tensor:
+    """Projected gravity with the IMU mounting rotation (actor-only)."""
+    asset: Entity = env.scene[asset_cfg.name]
+    return _apply_imu_bias(env, asset.data.projected_gravity_b)

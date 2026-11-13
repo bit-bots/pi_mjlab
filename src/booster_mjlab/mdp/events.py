@@ -352,3 +352,34 @@ def randomize_gyro_bias(
     env.gyro_bias[env_ids] = (
         2.0 * torch.rand(env_ids.shape[0], 3, device=env.device) - 1.0
     ) * max_bias
+
+
+def randomize_imu_mounting_bias(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    std_rad: float = 0.01,
+) -> None:
+    """IMU mounting misalignment (roll and pitch), once per environment.
+
+    Samples roll and pitch from N(0, std_rad), builds ``R = Ry(pitch) @ Rx(roll)``
+    and stores it as ``env.imu_bias_rot``. The biased actor gyro and
+    projected-gravity observations rotate their vector with it, so the policy
+    sees the IMU as if it had a small fixed tilt for the whole episode.
+    """
+    if not hasattr(env, "imu_bias_rot"):
+        env.imu_bias_rot = (
+            torch.eye(3, device=env.device).unsqueeze(0).repeat(env.num_envs, 1, 1)
+        )
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    n = env_ids.shape[0]
+    rp = torch.randn(n, 2, device=env.device) * std_rad
+    roll, pitch = rp[:, 0], rp[:, 1]
+    cr, sr = torch.cos(roll), torch.sin(roll)
+    cp, sp = torch.cos(pitch), torch.sin(pitch)
+    z, o = torch.zeros_like(cr), torch.ones_like(cr)
+    # fmt: off
+    rx = torch.stack([o, z, z, z, cr, -sr, z, sr, cr], dim=-1).reshape(n, 3, 3)
+    ry = torch.stack([cp, z, sp, z, o, z, -sp, z, cp], dim=-1).reshape(n, 3, 3)
+    # fmt: on
+    env.imu_bias_rot[env_ids] = torch.bmm(ry, rx)

@@ -17,9 +17,11 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from mjlab.utils.spec_config import CollisionCfg
+from mjlab.envs.mdp.terminations import root_height_below_minimum
 from mjlab.tasks.velocity import mdp
 
 from booster_mjlab.robots.booster_k1.sensors import (
@@ -37,8 +39,8 @@ from booster_mjlab.robots.piplus.piplus_constants import (
     get_piplus_robot_cfg,
 )
 from booster_mjlab.mdp.actuator_model import apply_leg_lags, randomize_leg_actuators
-from booster_mjlab.mdp.events import randomize_gyro_bias
-from booster_mjlab.mdp.observations import imu_gyro_biased
+from booster_mjlab.mdp.events import randomize_gyro_bias, randomize_imu_mounting_bias
+from booster_mjlab.mdp.observations import imu_gyro_biased, imu_projected_gravity_biased
 from booster_mjlab.tasks.velocity.mdp.rewards import standing_pose_deviation_l1
 from booster_mjlab.tasks.velocity.mdp.gait_phase import (
     GaitPhaseActionCfg,
@@ -117,11 +119,24 @@ def piplus_rough_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     )
 
 
+# Minimum base height (m) before the episode ends; standing height is 0.357.
+MIN_BASE_HEIGHT = 0.25
+
+
 def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     """Pi Plus velocity tracking configuration (terrain set by the caller)."""
     cfg = make_velocity_env_cfg()
 
     cfg.scene.entities = {"robot": get_piplus_robot_cfg()}
+
+    # Fall termination by base height. The tilt limit alone lets the policy
+    # sit down upright (and the tilt termination is only stochastic). The
+    # standing base is 0.357 m, so below MIN_BASE_HEIGHT the robot has
+    # collapsed. The floor of the flat task is at z = 0.
+    cfg.terminations["bad_base_height"] = TerminationTermCfg(
+        func=root_height_below_minimum,
+        params={"minimum_height": MIN_BASE_HEIGHT},
+    )
 
     feet_ground_cfg = ContactSensorCfg(
         name="feet_ground_contact",
@@ -340,9 +355,15 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.events["gyro_bias"] = EventTermCfg(
         func=randomize_gyro_bias, mode="startup", params={"max_bias": 0.01}
     )
+    # IMU mounting misalignment (roll and pitch, Gaussian std 0.01 rad), once
+    # per environment. It rotates the actor gyro and projected gravity.
+    cfg.events["imu_mounting_bias"] = EventTermCfg(
+        func=randomize_imu_mounting_bias, mode="startup", params={"std_rad": 0.01}
+    )
     # The critic shares some actor term objects: copy before the swap.
     for _name, _fn in (
         ("base_ang_vel", imu_gyro_biased),
+        ("projected_gravity", imu_projected_gravity_biased),
     ):
         _term = dataclasses.replace(cfg.observations["actor"].terms[_name])
         _term.func = _fn
@@ -418,7 +439,7 @@ def piplus_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         # randomized robot, as one more training env. Training is unchanged.
         for name in (
             "floor_friction", "foot_friction", "encoder_bias", "pd_gains", "trunk_inertia", "limb_inertia",
-            "leg_actuators", "leg_armature", "leg_frictionloss", "gyro_bias",
+            "leg_actuators", "leg_armature", "leg_frictionloss", "gyro_bias", "imu_mounting_bias",
         ):
             if name in cfg.events:
                 cfg.events[name].mode = "reset"
