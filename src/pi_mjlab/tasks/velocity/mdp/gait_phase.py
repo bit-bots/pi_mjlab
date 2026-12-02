@@ -29,7 +29,10 @@ class GaitPhaseActionCfg(ActionTermCfg):
     freq_min: float = 1.0
     """Clock frequency in Hz for a policy action of -inf."""
     freq_max: float = 2.0
-    """Clock frequency in Hz for a policy action of +inf."""
+    """Clock frequency in Hz for a policy action of +inf. A curriculum can raise
+    it during training (``gait_frequency_range``)."""
+    freq_start: float = 1.5
+    """Clock frequency in Hz for a policy action of 0."""
     command_name: str = "twist"
     """Velocity command. When all three components are zero, the clock pauses."""
     stand_threshold: float = 1e-3
@@ -40,7 +43,8 @@ class GaitPhaseActionCfg(ActionTermCfg):
 
 
 class GaitPhaseAction(ActionTerm):
-    """Gait clock. Action 0 gives the middle frequency; ``tanh`` bounds it.
+    """Gait clock. Action 0 gives ``freq_start``; ``tanh`` bounds the frequency
+    (see ``gait_frequency_from_action``).
 
     When the robot stands (all velocity commands zero), the clock runs on to the
     next double support phase (phase 0 or 0.5, both feet on the ground) and
@@ -51,9 +55,7 @@ class GaitPhaseAction(ActionTerm):
     def __init__(self, cfg: GaitPhaseActionCfg, env: "ManagerBasedRlEnv"):
         super().__init__(cfg, env)
         self._raw_action = torch.zeros((self.num_envs, 1), device=self.device)
-        self._freq_mid = 0.5 * (cfg.freq_min + cfg.freq_max)
-        self._freq_half = 0.5 * (cfg.freq_max - cfg.freq_min)
-        self.frequency = torch.full((self.num_envs,), self._freq_mid, device=self.device)
+        self.frequency = torch.full((self.num_envs,), cfg.freq_start, device=self.device)
         self.phase = torch.rand(self.num_envs, device=self.device)
 
     @property
@@ -66,7 +68,9 @@ class GaitPhaseAction(ActionTerm):
 
     def process_actions(self, actions: torch.Tensor) -> None:
         self._raw_action[:] = actions
-        self.frequency = self._freq_mid + self._freq_half * torch.tanh(actions[:, 0])
+        self.frequency = gait_frequency_from_action(
+            actions[:, 0], self.cfg.freq_min, self.cfg.freq_start, self.cfg.freq_max
+        )
         advanced = self.phase + self.frequency * self._env.step_dt
         command = self._env.command_manager.get_command(self.cfg.command_name)
         assert command is not None, f"Command '{self.cfg.command_name}' not found."
@@ -84,11 +88,45 @@ class GaitPhaseAction(ActionTerm):
         if env_ids is None:
             env_ids = slice(None)
         self._raw_action[env_ids] = 0.0
-        self.frequency[env_ids] = self._freq_mid
+        self.frequency[env_ids] = self.cfg.freq_start
         # A random start phase, so that the envs do not all step in unison.
         count = self.phase[env_ids].shape[0]
         self.phase[env_ids] = torch.rand(count, device=self.device)
         return {}
+
+
+def gait_frequency_from_action(
+    action: torch.Tensor, freq_min: float, freq_start: float, freq_max: float
+) -> torch.Tensor:
+    """Clock frequency in Hz for a gait action.
+
+    Below 0: ``freq_start + down * tanh(action)``. Above 0:
+    ``freq_start + up * tanh(action * down / up)``, with ``down`` = start - min
+    and ``up`` = max - start. The slope at 0 is ``down`` on the two sides and
+    does not change with ``freq_max``. Thus, a higher ``freq_max`` keeps the
+    frequency of small actions. With ``up`` = ``down``, this is the symmetric
+    mapping ``mid + half * tanh(action)``.
+    """
+    down = freq_start - freq_min
+    up = freq_max - freq_start
+    below = freq_start + down * torch.tanh(action)
+    above = freq_start + up * torch.tanh(action * down / up)
+    return torch.where(action > 0, above, below)
+
+
+def gait_frequency_range(
+    env: "ManagerBasedRlEnv",
+    env_ids: torch.Tensor,
+    stages: list[dict],
+    action_name: str = "gait_phase",
+) -> dict[str, torch.Tensor]:
+    """Curriculum: set ``freq_max`` of the gait action from the step count."""
+    del env_ids  # Unused.
+    cfg = env.action_manager.get_term(action_name).cfg
+    for stage in stages:
+        if env.common_step_counter >= stage["step"]:
+            cfg.freq_max = stage["freq_max"]
+    return {"freq_max": torch.tensor(cfg.freq_max)}
 
 
 def gait_phase_obs(env: "ManagerBasedRlEnv", action_name: str = "gait_phase") -> torch.Tensor:
@@ -162,5 +200,5 @@ def gait_frequency_penalty(
     the policy does not keep the clock at the maximum without need.
     """
     term = env.action_manager.get_term(action_name)
-    low = term._freq_mid - term._freq_half
-    return (term.frequency - low) / (2.0 * term._freq_half)
+    cfg = term.cfg
+    return (term.frequency - cfg.freq_min) / (cfg.freq_max - cfg.freq_min)

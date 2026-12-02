@@ -13,6 +13,7 @@ import math
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
@@ -49,6 +50,7 @@ from pi_mjlab.tasks.velocity.mdp.gait_phase import (
     GaitPhaseActionCfg,
     gait_foot_height_penalty,
     gait_frequency_penalty,
+    gait_frequency_range,
     gait_phase_obs,
     stand_flag_obs,
 )
@@ -61,6 +63,11 @@ FOOT_TARGET_HEIGHT = 0.04
 # Gait phase: the policy sets the clock frequency inside this range (Hz). The
 # reference sole height is a half-sine bump with this peak (m).
 GAIT_FREQ_RANGE_HZ = (1.0, 2.0)
+# A policy action of 0 gives this frequency.
+GAIT_FREQ_START_HZ = 1.5
+# The upper limit goes to this value when the speed range first grows (stage 1
+# of the "command_vel" curriculum).
+GAIT_FREQ_FAST_MAX_HZ = 3.0
 GAIT_REFERENCE_PEAK_HEIGHT = 0.03
 GAIT_FOOT_HEIGHT_WEIGHT = -1.0
 # The penalty is 2x for a total command (|v_xy| + |w_z|) below 0.3.
@@ -68,6 +75,17 @@ GAIT_LOW_SPEED_THRESHOLD = 0.3
 GAIT_LOW_SPEED_SCALE = 2.0
 GAIT_FREQUENCY_WEIGHT = -0.05
 STAND_POSE_WEIGHT = -1.0
+# Weight of the linear velocity tracking reward (Booster: 2.25).
+TRACK_LINEAR_VELOCITY_WEIGHT = 2.25
+# The two weights go to these values when the speed range first grows. With the
+# two high weights from the start, the robot did not learn to stay up (runs
+# walk_legmodel_v5 and v6). Each high weight alone did not cause this
+# (500-iteration tests).
+STAND_POSE_FAST_WEIGHT = -3.0
+TRACK_LINEAR_VELOCITY_FAST_WEIGHT = 3.5
+# Maximum forward command (m/s) of each stage of the "command_vel" curriculum
+# (Booster: 1.2, 1.5, 1.5, 1.75). The other command ranges do not change.
+FORWARD_SPEED_STAGES = (1.2, 1.6, 1.8, 2.0)
 # Linear velocity tracking at very small commands (norm 0 to 0.2 m/s): half the
 # tolerance and twice the reward. Both fade out over the next 0.1 m/s.
 LOW_COMMAND_STD_SCALE = 0.5
@@ -217,6 +235,7 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.actions["gait_phase"] = GaitPhaseActionCfg(
         entity_name="robot",
         freq_min=GAIT_FREQ_RANGE_HZ[0],
+        freq_start=GAIT_FREQ_START_HZ,
         freq_max=GAIT_FREQ_RANGE_HZ[1],
     )
 
@@ -252,6 +271,7 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         rf"(?!({ROOT_BODY}|{TORSO_BODY})$).*",
     )
 
+    cfg.rewards["track_linear_velocity"].weight = TRACK_LINEAR_VELOCITY_WEIGHT
     track_linear = cfg.rewards["track_linear_velocity"].params
     track_linear["low_command_std_scale"] = LOW_COMMAND_STD_SCALE
     track_linear["low_command_weight_scale"] = LOW_COMMAND_WEIGHT_SCALE
@@ -336,6 +356,39 @@ def _piplus_base_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
     assert cfg.curriculum is not None
     assert "command_vel" in cfg.curriculum
+    velocity_stages = cfg.curriculum["command_vel"].params["velocity_stages"]
+    for stage, forward_max in zip(velocity_stages, FORWARD_SPEED_STAGES, strict=True):
+        stage["lin_vel_x"] = (stage["lin_vel_x"][0], forward_max)
+    for reward_name, start_weight, fast_weight in (
+        ("track_linear_velocity", TRACK_LINEAR_VELOCITY_WEIGHT, TRACK_LINEAR_VELOCITY_FAST_WEIGHT),
+        ("stand_default_pose", STAND_POSE_WEIGHT, STAND_POSE_FAST_WEIGHT),
+    ):
+        cfg.curriculum[f"{reward_name}_weight"] = CurriculumTermCfg(
+            func=mdp.reward_curriculum,
+            params={
+                "reward_name": reward_name,
+                "stages": [
+                    {"step": 0, "weight": start_weight},
+                    {"step": velocity_stages[1]["step"], "weight": fast_weight},
+                ],
+            },
+        )
+
+    if play:
+        # The viewer does not restore the step count: use the final limit.
+        gait_action = cfg.actions["gait_phase"]
+        assert isinstance(gait_action, GaitPhaseActionCfg)
+        gait_action.freq_max = GAIT_FREQ_FAST_MAX_HZ
+    else:
+        cfg.curriculum["gait_frequency_range"] = CurriculumTermCfg(
+            func=gait_frequency_range,
+            params={
+                "stages": [
+                    {"step": 0, "freq_max": GAIT_FREQ_RANGE_HZ[1]},
+                    {"step": velocity_stages[1]["step"], "freq_max": GAIT_FREQ_FAST_MAX_HZ},
+                ]
+            },
+        )
 
     # Actuator model of the real robot (system identification). The nominal
     # model is in piplus_constants.py. Once per environment (startup event; the
