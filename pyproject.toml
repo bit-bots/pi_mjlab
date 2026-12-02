@@ -1,9 +1,12 @@
 [project]
 name = "pi_mjlab"
 version = "0.1.0"
-description = "mjlab integration for the Booster Robotics K1 robot"
+description = "mjlab integration for the HighTorque Pi Plus humanoid robot"
 readme = "README.md"
-authors = [{ name = "Harold Ruiter", email = "harold@soaratorium.com" }]
+authors = [
+    { name = "Hamburg Bit-Bots" },
+    { name = "Harold Ruiter", email = "harold@soaratorium.com" },
+]
 requires-python = ">=3.13"
 dependencies = [
     "huggingface-hub>=1.19.0",
