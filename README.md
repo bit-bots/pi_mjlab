@@ -1,5 +1,5 @@
 <p align="center"><img src="./assets/walk.gif" alt="The Pi Plus walks in simulation with a policy trained in this repository" width="640"></p>
-<p align="center"><em>Policy of the run <code>walk_legmodel_v4</code> in simulation: it walks up to 1.0 m/s and turns.</em></p>
+<p align="center"><em>Policy of the run <code>walk_legmodel_v7</code> (fast walk, work in progress) in simulation: it walks up to 1.5 m/s and turns.</em></p>
 
 # pi_mjlab
 
