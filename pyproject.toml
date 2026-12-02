@@ -21,7 +21,6 @@ play = "pi_mjlab.scripts.play:main"
 visualize-motions = "pi_mjlab.scripts.visualize_motions:main"
 upload-motion = "pi_mjlab.scripts.upload_motion:main"
 motions-to-hf = "pi_mjlab.scripts.motions_to_hf:main"
-export-web-demo = "pi_mjlab.scripts.export_web_demo:main"
 
 [build-system]
 requires = ["uv_build>=0.9.5,<0.10.0"]
