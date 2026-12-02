@@ -101,4 +101,5 @@ The ONNX model contains the observation normalization. The deployed node gives i
 The code is based on [booster_mjlab](https://github.com/IntelligentRoboticsLab/booster_mjlab) by the whIRLwind team,
 built on [mjlab](https://github.com/mujocolab/mjlab). The reference motions come from the
 [LAFAN1](https://github.com/ubisoft/ubisoft-laforge-animation-dataset) dataset (see `data/motions/README.md`).
-The original repository has no license file, and this repository does not add one yet.
+The original repository is under the Apache License 2.0. This repository uses the same license (see `LICENSE`).
+The reference motions keep the license terms of their own sources (see `data/motions/README.md`).
