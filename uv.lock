@@ -126,7 +126,7 @@ wheels = [
 ]
 
 [[package]]
-name = "booster-mjlab"
+name = "pi-mjlab"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

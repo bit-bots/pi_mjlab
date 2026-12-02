@@ -18,6 +18,6 @@ exact durations), then retargeted to the Pi Plus with our GMR pipeline
 
 * `gmr_npz/`: GMR retarget output (qpos, xml, fps 30).
 * `lafan_walk_run/`: the same clips as `.pkl` (fps, root_pos, root_rot xyzw, dof_pos),
-  made with `python -m booster_mjlab.scripts.gmr_npz_to_pkl`. This directory is the
+  made with `python -m pi_mjlab.scripts.gmr_npz_to_pkl`. This directory is the
   `dataset_root` of the Pi Plus AMP tasks. Mirror and speed augmentation
   (+-10 %, +-20 %) are applied at load time, as for the K1.

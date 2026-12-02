@@ -1,6 +1,6 @@
 # Preparing Motions for Tracking
 
-booster_mjlab uses WandB to manage motion datasets for the `Mjlab-Tracking-*` tasks.
+pi_mjlab uses WandB to manage motion datasets for the `Mjlab-Tracking-*` tasks.
 Clips can come from [GMR](https://github.com/YanjieZe/GMR/) (`.pkl`, the format produced when retargeting
 [GVHMR](https://github.com/zju3dv/GVHMR) video reconstructions) or from
 [BeyondMimic](https://github.com/HybridRobotics/whole_body_tracking) (`.csv`).
@@ -28,7 +28,7 @@ The motion is uploaded as an artifact named `<file-stem>-tracking` to the `motio
 First create a registry collection in your WandB workspace named `motions`, then run:
 
 ```bash
-MUJOCO_GL=egl uv run python -m booster_mjlab.scripts.csv_to_npz \
+MUJOCO_GL=egl uv run python -m pi_mjlab.scripts.csv_to_npz \
     --input-file /path/to/motion.csv \
     --output-name motion_name \
     --input-fps 30 \
