@@ -1,4 +1,5 @@
-<img src="./assets/pi_plus_default_pose.png" alt="The HighTorque Pi Plus in its default pose, seen from three sides">
+<p align="center"><img src="./assets/walk.gif" alt="The Pi Plus walks in simulation with a policy trained in this repository" width="640"></p>
+<p align="center"><em>Policy of the run <code>walk_legmodel_v4</code> in simulation: it walks up to 1.0 m/s and turns.</em></p>
 
 # pi_mjlab
 
@@ -7,6 +8,8 @@ pi_mjlab is an [mjlab](https://github.com/mujocolab/mjlab) integration for the H
 It provides the Pi Plus robot model, a leg actuator model, and an
 [Adversarial Motion Priors](https://arxiv.org/abs/2104.02180) (AMP) training pipeline.
 The pipeline trains a velocity-command walking policy that uses the style of reference motions.
+
+<img src="./assets/pi_plus_default_pose.png" alt="The HighTorque Pi Plus in its default pose, seen from three sides">
 
 ## Origin
 
